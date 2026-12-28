@@ -7,6 +7,7 @@ import { buildGreeting } from "../knowledge/prompt.builder.js";
 import { getSettings, sanitizeSettingsInput } from "../settings/settings.service.js";
 import { generateNextCallId, finalizeAndSaveCallRecord } from "../calls/call.service.js";
 import { scoreCallQuality } from "../qa/qa.service.js";
+import { warmFillerCache } from "./fillerCache.js";
 import { runAssistantTurn } from "./turnPipeline.js";
 
 const buildSettingDiffMarkers = (prev, next) => {
@@ -69,7 +70,9 @@ export class CallSession {
 
     this.toolContext = {
       verifiedOrders: new Set(),
+      verifiedOrderOwners: new Map(),
       verifiedCustomerName: null,
+      failedVerifyCount: 0,
       activeOrderId: null,
       toolsUsed: [],
       toolEvents: [],
@@ -328,6 +331,7 @@ export class CallSession {
     });
 
     this.openSttStream();
+    warmFillerCache(this.settings.voiceId);
 
     const greeting = buildGreeting(this.settings);
     const audioSent = await this.speakSystemLine(greeting, {
@@ -363,14 +367,20 @@ export class CallSession {
 
   handleSttTranscript({ text, isFinal, speechFinal, detectedLanguage }) {
     if (this.ended || this.ending) return;
+    const cleanText = (text || "").trim();
+    if (!cleanText) return;
+
     this.silenceCount = 0;
     this.clearSilenceTimer();
 
-    // User is still actively speaking — always postpone the flush timer!
-    this.clearUtteranceFlushTimer();
+    // Only treat meaningful speech (>= 3 chars) as active speaking so faint
+    // background noise never resets the flush timer forever.
+    if (cleanText.length >= 3) {
+      this.clearUtteranceFlushTimer();
+    }
 
     // Only interrupt Aria from STT if Deepgram actually heard real words (not noise/echo)
-    if (this.status === CALL_STATUS.SPEAKING && text.trim().length >= 3) {
+    if (this.status === CALL_STATUS.SPEAKING && cleanText.length >= 3) {
       this.handleBargeIn();
     }
 
@@ -383,38 +393,35 @@ export class CallSession {
     if (!isFinal) {
       this.send({
         type: "transcript.partial",
-        text: `${this.pendingUtterance} ${text}`.trim(),
+        text: `${this.pendingUtterance} ${cleanText}`.trim(),
       });
-      // If we already have committed text, wait 1.9s after the user stops talking
-      if (this.pendingUtterance) {
+      if (this.pendingUtterance && cleanText.length >= 3) {
         this.utteranceFlushTimer = setTimeout(() => {
           this.flushPendingUtterance();
-        }, 1900);
+        }, 1250);
       }
       return;
     }
 
-    this.pendingUtterance = `${this.pendingUtterance} ${text}`.trim();
+    this.pendingUtterance = `${this.pendingUtterance} ${cleanText}`.trim();
 
-    // Update UI with committed text while waiting for end-of-utterance
     this.send({
       type: "transcript.partial",
       text: this.pendingUtterance,
     });
 
     if (speechFinal) {
-      // Wait a short grace window (650ms) so multi-line sentences with a quick
-      // breath aren't split into two separate turns!
+      // Short 300ms grace window keeps quick breaths inside multi-line sentences
       this.utteranceFlushTimer = setTimeout(() => {
         this.flushPendingUtterance();
-      }, 650);
+      }, 300);
       return;
     }
 
     // Safety net when Deepgram sends is_final=true with speech_final=false
     this.utteranceFlushTimer = setTimeout(() => {
       this.flushPendingUtterance();
-    }, 1900);
+    }, 1250);
   }
 
   async processUserTurn(userText, sttMs = null) {
@@ -517,6 +524,7 @@ export class CallSession {
     // Reconnect Deepgram STT live if manager changes language mid-call
     if (prev.language !== this.settings.language && !this.ended && this.sttStream) {
       this.openSttStream();
+    warmFillerCache(this.settings.voiceId);
     }
 
     this.send({

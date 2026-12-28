@@ -42,27 +42,36 @@ export const generateTurn = async ({
     config.tools = [{ functionDeclarations }];
   }
 
-  try {
-    const response = await ai.models.generateContent({
-      model: env.geminiModel,
-      contents,
-      config,
-    });
+  const isTransient = (err) =>
+    /429|503|rate.?limit|quota|temporar|overloaded/i.test(err?.message || "");
 
-    const candidateContent = response.candidates?.[0]?.content || null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: env.geminiModel,
+        contents,
+        config,
+      });
 
-    return {
-      text: (response.text || "").trim(),
-      functionCalls: response.functionCalls || [],
-      candidateContent,
-      latencyMs: Date.now() - startedAt,
-    };
-  } catch (err) {
-    throw new AppError(
-      `LLM generation failed: ${err.message}`,
-      502,
-      "LLM_ERROR"
-    );
+      const candidateContent = response.candidates?.[0]?.content || null;
+
+      return {
+        text: (response.text || "").trim(),
+        functionCalls: response.functionCalls || [],
+        candidateContent,
+        latencyMs: Date.now() - startedAt,
+      };
+    } catch (err) {
+      if (attempt === 0 && isTransient(err)) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      throw new AppError(
+        `LLM generation failed: ${err.message}`,
+        502,
+        "LLM_ERROR"
+      );
+    }
   }
 };
 

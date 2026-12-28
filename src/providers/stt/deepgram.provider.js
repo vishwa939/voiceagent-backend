@@ -11,8 +11,8 @@ const buildDeepgramUrl = (language = "Auto-detect") => {
     channels: "1",
     punctuate: "true",
     interim_results: "true",
-    endpointing: "900",
-    utterance_end_ms: "1800",
+    endpointing: "650",
+    utterance_end_ms: "1300",
     vad_events: "true",
   });
 
