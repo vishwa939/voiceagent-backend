@@ -25,10 +25,24 @@ export const runAssistantTurn = async ({
       latency: sttMs !== null ? { sttMs } : null,
     });
 
-    session.contents.push({
-      role: "user",
-      parts: [{ text: userText }],
-    });
+    // Keep Gemini contents strictly alternating: if a previous turn was
+    // aborted mid-flight (barge-in), merge into the trailing user text turn.
+    const last = session.contents[session.contents.length - 1];
+    const hasPlainTextPart =
+      last?.role === "user" &&
+      Array.isArray(last.parts) &&
+      last.parts.length > 0 &&
+      typeof last.parts[last.parts.length - 1]?.text === "string";
+
+    if (hasPlainTextPart) {
+      last.parts[last.parts.length - 1].text =
+        `${last.parts[last.parts.length - 1].text}\n${userText}`.trim();
+    } else {
+      session.contents.push({
+        role: "user",
+        parts: [{ text: userText }],
+      });
+    }
   }
 
   // Always rebuild prompt from the LIVE settings so tone/language/length/custom update mid-call
@@ -136,11 +150,13 @@ export const runAssistantTurn = async ({
         voiceId: ttsResult.voiceId,
       },
     });
+    return { audioSent: true, text: finalReplyText };
   } else {
     send({
       type: "error",
       code: "TTS_FALLBACK",
       message: `Voice playback unavailable (${ttsError?.message || "TTS error"}). Showing text reply instead.`,
     });
+    return { audioSent: false, text: finalReplyText };
   }
 };

@@ -31,7 +31,11 @@ export const generateTurn = async ({
   const config = {
     systemInstruction,
     temperature,
-    maxOutputTokens: replyLength === "Detailed" ? 320 : 120,
+    maxOutputTokens: replyLength === "Detailed" ? 260 : 95,
+    // Disable hidden thinking tokens on Gemini 2.5 Flash for real-time voice speed (< 1s)
+    ...(env.geminiModel.includes("2.5")
+      ? { thinkingConfig: { thinkingBudget: 0 } }
+      : {}),
   };
 
   if (functionDeclarations.length > 0) {

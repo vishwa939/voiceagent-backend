@@ -9,8 +9,18 @@ import { AppError } from "../../core/errors/AppError.js";
 import { logger } from "../../core/utils/logger.js";
 
 export const generateNextCallId = async () => {
-  const count = await CallRecord.countDocuments();
-  return `CALL-${String(count + 1).padStart(4, "0")}`;
+  const latest = await CallRecord.findOne()
+    .sort({ call_id: -1 })
+    .select("call_id")
+    .lean();
+
+  if (!latest?.call_id) {
+    return "CALL-0001";
+  }
+
+  const match = String(latest.call_id).match(/(\d+)$/);
+  const nextNum = match ? Number(match[1]) + 1 : 1;
+  return `CALL-${String(nextNum).padStart(4, "0")}`;
 };
 
 const summarizeTranscript = async (transcript, context) => {

@@ -42,10 +42,7 @@ export const attachVoiceSocket = (httpServer) => {
             session.handleBargeIn();
             break;
           case "playback.done":
-            if (!session.ended && !session.isProcessingTurn) {
-              session.setStatus("listening");
-              session.scheduleSilenceTimer();
-            }
+            session.enterListeningMode();
             break;
           case "call.end":
             await session.end("user_hangup");

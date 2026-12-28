@@ -32,6 +32,12 @@ const buildSettingDiffMarkers = (prev, next) => {
   return markers;
 };
 
+const EXPLICIT_END_CALL_PATTERN =
+  /\b(end (the |this )?call|cut (the |this )?call|hang ?up|disconnect (the )?call|stop (the )?call|call (band|kat|cut|kaat) (kar|karo|do|kardo)|goodbye|bye[- ]?bye|ok(ay)? bye|thank(s| you)[,. ]+bye)\b|कॉल\s*(बंद|काट|खत्म)|अलविदा|बाय[- ]?बाय/i;
+
+const isExplicitEndCallRequest = (text = "") =>
+  EXPLICIT_END_CALL_PATTERN.test(text.trim());
+
 export class CallSession {
   constructor(send) {
     this.send = send;
@@ -45,6 +51,9 @@ export class CallSession {
     this.sttStream = null;
     this.abortController = null;
     this.silenceTimer = null;
+    this.playbackFallbackTimer = null;
+    this.utteranceFlushTimer = null;
+    this.ending = false;
     this.silenceCount = 0;
     this.ended = false;
     this.isProcessingTurn = false;
@@ -102,6 +111,50 @@ export class CallSession {
     }
   }
 
+  clearPlaybackFallbackTimer() {
+    if (this.playbackFallbackTimer) {
+      clearTimeout(this.playbackFallbackTimer);
+      this.playbackFallbackTimer = null;
+    }
+  }
+
+  clearUtteranceFlushTimer() {
+    if (this.utteranceFlushTimer) {
+      clearTimeout(this.utteranceFlushTimer);
+      this.utteranceFlushTimer = null;
+    }
+  }
+
+  flushPendingUtterance() {
+    this.clearUtteranceFlushTimer();
+    if (this.ended || !this.pendingUtterance || this.isProcessingTurn) return;
+    const utterance = this.pendingUtterance;
+    const sttMs = this.utteranceStartedAt
+      ? Date.now() - this.utteranceStartedAt
+      : null;
+    this.pendingUtterance = "";
+    this.utteranceStartedAt = null;
+    this.processUserTurn(utterance, sttMs);
+  }
+
+  enterListeningMode() {
+    if (this.ended || this.isProcessingTurn) return;
+    this.clearPlaybackFallbackTimer();
+    this.setStatus(CALL_STATUS.LISTENING);
+    this.scheduleSilenceTimer();
+  }
+
+  schedulePlaybackFallback(text = "") {
+    this.clearPlaybackFallbackTimer();
+    // Estimate max audio duration generously so call never gets stuck in "speaking"
+    const estMs = Math.max(5000, Math.min(25000, text.length * 95 + 4000));
+    this.playbackFallbackTimer = setTimeout(() => {
+      if (!this.ended && this.status === CALL_STATUS.SPEAKING) {
+        this.enterListeningMode();
+      }
+    }, estMs);
+  }
+
   scheduleSilenceTimer() {
     this.clearSilenceTimer();
     if (this.ended) return;
@@ -126,10 +179,11 @@ export class CallSession {
             ? "Kya aap abhi bhi line par hain? Main aapki help ke liye hoon."
             : "Are you still there? I am here whenever you are ready.";
 
-      await this.speakSystemLine(checkInText);
-      if (!this.ended) {
-        this.setStatus(CALL_STATUS.LISTENING);
-        this.scheduleSilenceTimer();
+      const audioSent = await this.speakSystemLine(checkInText, {
+        recordInContents: false,
+      });
+      if (!this.ended && !audioSent) {
+        this.enterListeningMode();
       }
       return;
     }
@@ -141,19 +195,28 @@ export class CallSession {
           ? "Lagta hai aap busy hain. Aura Skincare ko call karne ke liye thank you, take care!"
           : "It seems you are away, so I will end the call politely. Thank you for calling Aura Skincare!";
 
-    await this.speakSystemLine(goodbyeText);
+    await this.speakSystemLine(goodbyeText, { recordInContents: false });
     await this.end("silence_timeout");
   }
 
-  async speakSystemLine(text) {
-    if (this.ended) return;
+  async speakSystemLine(text, { recordInContents = false } = {}) {
+    if (this.ended) return false;
     this.abortController = new AbortController();
     this.addTranscript({
       type: "assistant",
       text,
       language: this.settings.language,
     });
-    this.contents.push({ role: "model", parts: [{ text }] });
+
+    // Only append to Gemini contents if explicitly requested AND after a user turn
+    // so contents always starts with role:"user" and stays alternating.
+    if (
+      recordInContents &&
+      this.contents.length > 0 &&
+      this.contents[this.contents.length - 1]?.role === "user"
+    ) {
+      this.contents.push({ role: "model", parts: [{ text }] });
+    }
 
     try {
       const tts = await synthesizeSpeech({
@@ -171,6 +234,8 @@ export class CallSession {
         mimeType: tts.mimeType,
         latency: { ttsMs: tts.latencyMs, totalMs: tts.latencyMs },
       });
+      this.schedulePlaybackFallback(text);
+      return true;
     } catch (err) {
       if (err.name !== "AbortError") {
         this.send({
@@ -179,6 +244,48 @@ export class CallSession {
           message: err.message,
         });
       }
+      return false;
+    }
+  }
+
+  openSttStream() {
+    if (this.sttStream) {
+      this.sttStream.close();
+      this.sttStream = null;
+    }
+
+    try {
+      this.sttStream = createDeepgramStream({
+        language: this.settings.language,
+        onSpeechStarted: () => {
+          this.silenceCount = 0;
+          this.clearSilenceTimer();
+          if (!this.utteranceStartedAt) {
+            this.utteranceStartedAt = Date.now();
+          }
+          // Do NOT blindly barge-in on raw VAD SpeechStarted — background noise
+          // and speaker echo trigger it constantly. Real speech barge-in is handled
+          // by the client energy gate (sustained loud speech) or actual STT words below.
+        },
+        onTranscript: (data) => this.handleSttTranscript(data),
+        onUtteranceEnd: () => this.flushPendingUtterance(),
+        onError: (err) => {
+          this.send({
+            type: "error",
+            code: err.code || "STT_ERROR",
+            message: err.message,
+          });
+        },
+        onClose: () => {
+          this.sttStream = null;
+        },
+      });
+    } catch (err) {
+      this.send({
+        type: "error",
+        code: err.code || "STT_UNAVAILABLE",
+        message: `${err.message} You can still test using text input.`,
+      });
     }
   }
 
@@ -207,45 +314,17 @@ export class CallSession {
       settings: this.settings,
     });
 
-    try {
-      this.sttStream = createDeepgramStream({
-        language: this.settings.language,
-        onSpeechStarted: () => {
-          this.silenceCount = 0;
-          this.clearSilenceTimer();
-          if (!this.utteranceStartedAt) {
-            this.utteranceStartedAt = Date.now();
-          }
-          if (this.status === CALL_STATUS.SPEAKING) {
-            this.handleBargeIn();
-          }
-        },
-        onTranscript: (data) => this.handleSttTranscript(data),
-        onError: (err) => {
-          this.send({
-            type: "error",
-            code: err.code || "STT_ERROR",
-            message: err.message,
-          });
-        },
-        onClose: () => {
-          this.sttStream = null;
-        },
-      });
-    } catch (err) {
-      this.send({
-        type: "error",
-        code: err.code || "STT_UNAVAILABLE",
-        message: `${err.message} You can still test using text input.`,
-      });
-    }
+    this.openSttStream();
 
     const greeting = buildGreeting(this.settings);
-    await this.speakSystemLine(greeting);
+    const audioSent = await this.speakSystemLine(greeting, {
+      recordInContents: false,
+    });
 
-    if (!this.ended) {
-      this.setStatus(CALL_STATUS.LISTENING);
-      this.scheduleSilenceTimer();
+    // Only flip to listening immediately if no audio is playing;
+    // otherwise playback.done (or fallback timer) starts listening & silence timer.
+    if (!this.ended && !audioSent) {
+      this.enterListeningMode();
     }
   }
 
@@ -255,6 +334,7 @@ export class CallSession {
   }
 
   handleBargeIn() {
+    this.clearPlaybackFallbackTimer();
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
@@ -262,15 +342,24 @@ export class CallSession {
     this.isProcessingTurn = false;
     this.send({ type: "assistant.stop_audio" });
     this.setStatus(CALL_STATUS.LISTENING);
+    this.scheduleSilenceTimer();
     logger.debug("Barge-in triggered; interrupted Aria", {
       callId: this.callId,
     });
   }
 
   handleSttTranscript({ text, isFinal, speechFinal, detectedLanguage }) {
-    if (this.ended) return;
+    if (this.ended || this.ending) return;
     this.silenceCount = 0;
     this.clearSilenceTimer();
+
+    // User is still actively speaking — always postpone the flush timer!
+    this.clearUtteranceFlushTimer();
+
+    // Only interrupt Aria from STT if Deepgram actually heard real words (not noise/echo)
+    if (this.status === CALL_STATUS.SPEAKING && text.trim().length >= 3) {
+      this.handleBargeIn();
+    }
 
     if (detectedLanguage) {
       this.detectedLanguage = detectedLanguage.startsWith("hi")
@@ -283,37 +372,79 @@ export class CallSession {
         type: "transcript.partial",
         text: `${this.pendingUtterance} ${text}`.trim(),
       });
+      // If we already have committed text, wait 1.9s after the user stops talking
+      if (this.pendingUtterance) {
+        this.utteranceFlushTimer = setTimeout(() => {
+          this.flushPendingUtterance();
+        }, 1900);
+      }
       return;
     }
 
     this.pendingUtterance = `${this.pendingUtterance} ${text}`.trim();
 
-    if (speechFinal && this.pendingUtterance) {
-      const utterance = this.pendingUtterance;
-      const sttMs = this.utteranceStartedAt
-        ? Date.now() - this.utteranceStartedAt
-        : null;
-      this.pendingUtterance = "";
-      this.utteranceStartedAt = null;
-      this.processUserTurn(utterance, sttMs);
+    // Update UI with committed text while waiting for end-of-utterance
+    this.send({
+      type: "transcript.partial",
+      text: this.pendingUtterance,
+    });
+
+    if (speechFinal) {
+      // Wait a short grace window (650ms) so multi-line sentences with a quick
+      // breath aren't split into two separate turns!
+      this.utteranceFlushTimer = setTimeout(() => {
+        this.flushPendingUtterance();
+      }, 650);
+      return;
     }
+
+    // Safety net when Deepgram sends is_final=true with speech_final=false
+    this.utteranceFlushTimer = setTimeout(() => {
+      this.flushPendingUtterance();
+    }, 1900);
   }
 
   async processUserTurn(userText, sttMs = null) {
-    if (this.ended || !userText?.trim()) return;
+    if (this.ended || this.ending || !userText?.trim()) return;
 
     this.clearSilenceTimer();
+    this.clearUtteranceFlushTimer();
     this.silenceCount = 0;
+
+    // Voice-triggered hangup: if the customer clearly asks to end/cut the call,
+    // say a polite goodbye and actually terminate the call!
+    if (isExplicitEndCallRequest(userText)) {
+      this.ending = true;
+      this.addTranscript({
+        type: "user",
+        text: userText.trim(),
+        language: this.detectedLanguage,
+        latency: sttMs !== null ? { sttMs } : null,
+      });
+
+      const goodbyeText =
+        this.settings.language === "Hindi"
+          ? "Aura Skincare को कॉल करने के लिए धन्यवाद! आपका दिन शुभ हो। नमस्ते!"
+          : this.settings.language === "Hinglish"
+            ? "Aura Skincare ko call karne ke liye thank you! Take care, bye!"
+            : "Thank you for calling Aura Skincare! Have a wonderful day. Goodbye!";
+
+      await this.speakSystemLine(goodbyeText, { recordInContents: false });
+      await this.end("customer_requested");
+      return;
+    }
 
     if (this.abortController) {
       this.abortController.abort();
     }
     this.abortController = new AbortController();
     this.isProcessingTurn = true;
+    this.clearPlaybackFallbackTimer();
     this.setStatus(CALL_STATUS.THINKING);
 
+    let turnResult = null;
     try {
-      await runAssistantTurn({
+      turnResult = await runAssistantTurn({
         userText: userText.trim(),
         sttMs,
         session: this,
@@ -335,8 +466,13 @@ export class CallSession {
     } finally {
       this.isProcessingTurn = false;
       if (!this.ended) {
-        this.setStatus(CALL_STATUS.LISTENING);
-        this.scheduleSilenceTimer();
+        if (turnResult?.audioSent) {
+          // Stay in "speaking" until client emits playback.done (or safety fallback fires)
+          this.setStatus(CALL_STATUS.SPEAKING);
+          this.schedulePlaybackFallback(turnResult.text);
+        } else {
+          this.enterListeningMode();
+        }
       }
     }
   }
@@ -355,6 +491,11 @@ export class CallSession {
       });
     }
 
+    // Reconnect Deepgram STT live if manager changes language mid-call
+    if (prev.language !== this.settings.language && !this.ended && this.sttStream) {
+      this.openSttStream();
+    }
+
     this.send({
       type: "settings.applied",
       settings: this.settings,
@@ -366,6 +507,8 @@ export class CallSession {
     if (this.ended) return;
     this.ended = true;
     this.clearSilenceTimer();
+    this.clearPlaybackFallbackTimer();
+    this.clearUtteranceFlushTimer();
 
     if (this.abortController) {
       this.abortController.abort();

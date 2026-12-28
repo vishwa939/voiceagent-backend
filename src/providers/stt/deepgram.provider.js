@@ -11,8 +11,8 @@ const buildDeepgramUrl = (language = "Auto-detect") => {
     channels: "1",
     punctuate: "true",
     interim_results: "true",
-    endpointing: "350",
-    utterance_end_ms: "1100",
+    endpointing: "900",
+    utterance_end_ms: "1800",
     vad_events: "true",
   });
 
@@ -32,6 +32,7 @@ export const createDeepgramStream = ({
   language = "Auto-detect",
   onTranscript,
   onSpeechStarted,
+  onUtteranceEnd,
   onError,
   onClose,
 }) => {
@@ -68,6 +69,11 @@ export const createDeepgramStream = ({
 
       if (data.type === "SpeechStarted") {
         onSpeechStarted?.();
+        return;
+      }
+
+      if (data.type === "UtteranceEnd") {
+        onUtteranceEnd?.();
         return;
       }
 

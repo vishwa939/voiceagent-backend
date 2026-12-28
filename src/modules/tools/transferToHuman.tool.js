@@ -5,8 +5,14 @@ export const runTransferToHuman = async (args = {}, context) => {
     ? normalizeOrderId(args.orderId)
     : context.activeOrderId || null;
 
+  const matchesActiveVerifiedOrder =
+    Boolean(context.verifiedCustomerName) &&
+    (!normalizedOrderId || normalizedOrderId === context.activeOrderId);
+
   const handoffPayload = {
-    customerName: context.verifiedCustomerName || "Unverified Customer",
+    customerName: matchesActiveVerifiedOrder
+      ? context.verifiedCustomerName
+      : "Unverified Customer",
     orderId: normalizedOrderId,
     reason: (args.reason || "Escalated to human specialist").trim(),
     summary: (args.summary || "Customer requested assistance from a human agent.").trim(),
