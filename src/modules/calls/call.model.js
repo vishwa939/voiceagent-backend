@@ -87,7 +87,7 @@ const callRecordSchema = new mongoose.Schema(
       speed: { type: Number, default: 1.0 },
       tone: { type: String, default: "Friendly" },
       reply_length: { type: String, default: "Short" },
-      voice_id: { type: String, default: "anushka" },
+      voice_id: { type: String, default: "priya" },
       language: { type: String, default: "Auto-detect" },
     },
     call_summary: {

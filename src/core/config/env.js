@@ -22,7 +22,7 @@ export const env = {
   geminiModel: process.env.GEMINI_MODEL || "gemini-2.5-flash",
 
   sarvamApiKey: process.env.SARVAM_API_KEY || "",
-  sarvamTtsModel: process.env.SARVAM_TTS_MODEL || "bulbul:v2",
+  sarvamTtsModel: process.env.SARVAM_TTS_MODEL || "bulbul:v3",
 
   silenceCheckinMs: parseNumber(process.env.SILENCE_CHECKIN_MS, 9000),
   silenceHangupMs: parseNumber(process.env.SILENCE_HANGUP_MS, 9000),

@@ -40,7 +40,7 @@ export const handleResetSettings = async (_req, res, next) => {
 
 export const handleVoicePreview = async (req, res, next) => {
   try {
-    const { voiceId = "anushka", speed = 1.0, language = "English", text } =
+    const { voiceId = "priya", speed = 1.0, language = "English", text } =
       req.body || {};
 
     const validVoice = AVAILABLE_VOICES.find((v) => v.id === voiceId);

@@ -14,7 +14,7 @@ export const resolveSarvamLanguageCode = (language = "Auto-detect", text = "") =
 
 export const synthesizeSpeech = async ({
   text,
-  voiceId = "anushka",
+  voiceId = "priya",
   speed = 1.0,
   language = "Auto-detect",
   signal,
