@@ -28,10 +28,13 @@ export const env = {
   silenceHangupMs: parseNumber(process.env.SILENCE_HANGUP_MS, 9000),
 };
 
+const isConfigured = (value) =>
+  Boolean(value && value.trim() && !value.trim().startsWith("your_"));
+
 export const getMissingProviders = () => {
   const missing = [];
-  if (!env.deepgramApiKey) missing.push("DEEPGRAM_API_KEY");
-  if (!env.geminiApiKey) missing.push("GEMINI_API_KEY");
-  if (!env.sarvamApiKey) missing.push("SARVAM_API_KEY");
+  if (!isConfigured(env.deepgramApiKey)) missing.push("DEEPGRAM_API_KEY");
+  if (!isConfigured(env.geminiApiKey)) missing.push("GEMINI_API_KEY");
+  if (!isConfigured(env.sarvamApiKey)) missing.push("SARVAM_API_KEY");
   return missing;
 };
