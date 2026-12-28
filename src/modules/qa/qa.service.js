@@ -84,9 +84,15 @@ ${dialogueLines.join("\n")}`,
     });
 
     if (Array.isArray(data.checks)) {
+      const normalizedTranscript = dialogueLines.join("\n").toLowerCase();
       llmChecks = data.checks.slice(0, 2).map((c) => {
         const score = Math.min(20, Math.max(0, Number(c.score) || 0));
-        const quotedLine = (c.quotedLine || "").trim();
+        const rawQuote = (c.quotedLine || "").trim();
+        // Guard against hallucinated quotes: only keep quotes that appear verbatim
+        const isVerbatim =
+          rawQuote.length > 0 &&
+          normalizedTranscript.includes(rawQuote.toLowerCase());
+        const quotedLine = isVerbatim ? rawQuote : "";
         if (!c.passed && quotedLine) {
           quotedViolations.push(quotedLine);
         }

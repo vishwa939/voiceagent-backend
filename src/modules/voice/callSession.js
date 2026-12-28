@@ -35,8 +35,15 @@ const buildSettingDiffMarkers = (prev, next) => {
 const EXPLICIT_END_CALL_PATTERN =
   /\b(end (the |this )?call|cut (the |this )?call|hang ?up|disconnect (the )?call|stop (the )?call|call (band|kat|cut|kaat) (kar|karo|do|kardo)|goodbye|bye[- ]?bye|ok(ay)? bye|thank(s| you)[,. ]+bye)\b|कॉल\s*(बंद|काट|खत्म)|अलविदा|बाय[- ]?बाय/i;
 
-const isExplicitEndCallRequest = (text = "") =>
-  EXPLICIT_END_CALL_PATTERN.test(text.trim());
+const END_CALL_NEGATION_PATTERN =
+  /\b(don'?t|do not|never|not|wait|hold on|abhi nahi|mat|ruk)\b|मत|नहीं|रुको/i;
+
+const isExplicitEndCallRequest = (text = "") => {
+  const cleaned = text.trim();
+  if (!cleaned) return false;
+  if (END_CALL_NEGATION_PATTERN.test(cleaned)) return false;
+  return EXPLICIT_END_CALL_PATTERN.test(cleaned);
+};
 
 export class CallSession {
   constructor(send) {
@@ -138,7 +145,13 @@ export class CallSession {
   }
 
   enterListeningMode() {
-    if (this.ended || this.isProcessingTurn) return;
+    if (this.pendingEndResolve) {
+      const resolve = this.pendingEndResolve;
+      this.pendingEndResolve = null;
+      resolve();
+      return;
+    }
+    if (this.ended || this.ending || this.isProcessingTurn) return;
     this.clearPlaybackFallbackTimer();
     this.setStatus(CALL_STATUS.LISTENING);
     this.scheduleSilenceTimer();
@@ -429,7 +442,17 @@ export class CallSession {
             ? "Aura Skincare ko call karne ke liye thank you! Take care, bye!"
             : "Thank you for calling Aura Skincare! Have a wonderful day. Goodbye!";
 
-      await this.speakSystemLine(goodbyeText, { recordInContents: false });
+      const audioSent = await this.speakSystemLine(goodbyeText, {
+        recordInContents: false,
+      });
+      if (audioSent) {
+        // Give the browser a moment to finish speaking goodbye before ending
+        await new Promise((resolve) => {
+          this.pendingEndResolve = resolve;
+          setTimeout(resolve, 4200);
+        });
+        this.pendingEndResolve = null;
+      }
       await this.end("customer_requested");
       return;
     }

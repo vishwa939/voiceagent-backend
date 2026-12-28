@@ -29,8 +29,24 @@ const WORD_TO_DIGIT = {
   nau: "9",
 };
 
+const DEVANAGARI_DIGITS = {
+  "०": "0",
+  "१": "1",
+  "२": "2",
+  "३": "3",
+  "४": "4",
+  "५": "5",
+  "६": "6",
+  "७": "7",
+  "८": "8",
+  "९": "9",
+};
+
+const normalizeDevanagariDigits = (text = "") =>
+  text.replace(/[०-९]/g, (ch) => DEVANAGARI_DIGITS[ch] ?? ch);
+
 const replaceWordDigits = (text) =>
-  text
+  normalizeDevanagariDigits(text)
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/\s+/)
@@ -40,7 +56,7 @@ const replaceWordDigits = (text) =>
 export const normalizeOrderId = (rawInput) => {
   if (!rawInput || typeof rawInput !== "string") return "";
 
-  const cleaned = rawInput.trim().toUpperCase();
+  const cleaned = normalizeDevanagariDigits(rawInput).trim().toUpperCase();
 
   // Direct match like ORD-103, ORD 103, ORD103
   const directMatch = cleaned.match(/ORD[\s-]*(\d{1,5})/);
@@ -60,7 +76,7 @@ export const normalizeOrderId = (rawInput) => {
 
 export const normalizePhoneLast4 = (rawInput) => {
   if (rawInput === null || rawInput === undefined) return "";
-  const str = String(rawInput).trim();
+  const str = normalizeDevanagariDigits(String(rawInput)).trim();
   const digitsOnly = str.replace(/\D/g, "");
   if (digitsOnly.length >= 4) {
     return digitsOnly.slice(-4);
