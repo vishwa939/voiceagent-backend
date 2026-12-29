@@ -6,7 +6,7 @@ const SARVAM_TTS_ENDPOINT = "https://api.sarvam.ai/text-to-speech";
 const DEVANAGARI_REGEX = /[\u0900-\u097F]/;
 
 export const resolveSarvamLanguageCode = (language = "Auto-detect", text = "") => {
-  if (language === "Hindi") return "hi-IN";
+  if (language === "Hindi" || language === "Hinglish") return "hi-IN";
   if (language === "English") return "en-IN";
   if (DEVANAGARI_REGEX.test(text)) return "hi-IN";
   return "en-IN";
@@ -32,6 +32,20 @@ export const synthesizeSpeech = async ({
     throw new AppError("Cannot synthesize empty text.", 400, "TTS_EMPTY_TEXT");
   }
 
+  // Respect Sarvam's 500-char limit without cutting mid-word
+  let ttsText = cleanText;
+  if (ttsText.length > 500) {
+    const slice = ttsText.slice(0, 500);
+    const lastBoundary = Math.max(
+      slice.lastIndexOf(". "),
+      slice.lastIndexOf("। "),
+      slice.lastIndexOf("? "),
+      slice.lastIndexOf("! "),
+      slice.lastIndexOf(" ")
+    );
+    ttsText = (lastBoundary > 200 ? slice.slice(0, lastBoundary + 1) : slice).trim();
+  }
+
   const startedAt = Date.now();
   const targetLanguageCode = resolveSarvamLanguageCode(language, cleanText);
   const clampedPace = Math.min(1.3, Math.max(0.7, Number(speed) || 1.0));
@@ -45,7 +59,7 @@ export const synthesizeSpeech = async ({
           "api-subscription-key": env.sarvamApiKey,
         },
         body: JSON.stringify({
-          inputs: [cleanText.slice(0, 500)],
+          inputs: [ttsText],
           target_language_code: targetLanguageCode,
           speaker: voiceId,
           pace: clampedPace,

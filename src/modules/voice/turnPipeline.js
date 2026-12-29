@@ -32,10 +32,16 @@ export const runAssistantTurn = async ({
     }
   };
 
-  // Play an instant cached "One moment..." filler if processing takes > 450ms
+  // Play a cached "One moment..." filler only if processing is genuinely slow (> 1500ms)
+  // and at most once every 15 seconds per call.
+  const FILLER_COOLDOWN_MS = 15000;
   const fillerTimer = setTimeout(async () => {
     if (abortSignal?.aborted || fillerSent || session.ended) return;
+    if (session.lastFillerAt && Date.now() - session.lastFillerAt < FILLER_COOLDOWN_MS) {
+      return;
+    }
     fillerSent = true;
+    session.lastFillerAt = Date.now();
     const fillerLang =
       session.settings.language === "Auto-detect"
         ? session.detectedLanguage || "English"
@@ -52,7 +58,7 @@ export const runAssistantTurn = async ({
         mimeType: filler.mimeType,
       });
     }
-  }, 450);
+  }, 1500);
 
   if (userText) {
     session.addTranscript({
@@ -89,6 +95,7 @@ export const runAssistantTurn = async ({
 
   let finalReplyText = "";
   let loops = 0;
+  let handedOff = false;
 
   try {
     while (loops < MAX_TOOL_LOOPS) {
@@ -107,6 +114,30 @@ export const runAssistantTurn = async ({
           startIdx += 1;
         }
         windowedContents = windowedContents.slice(startIdx);
+      }
+
+      // Reinforce active language on the latest turn so prior-language history
+      // doesn't anchor Gemini after a live mid-call language switch.
+      const activeLanguage = session.settings.language;
+      if (activeLanguage && activeLanguage !== "Auto-detect" && windowedContents.length > 0) {
+        const lastIdx = windowedContents.length - 1;
+        const lastItem = windowedContents[lastIdx];
+        if (
+          lastItem?.role === "user" &&
+          Array.isArray(lastItem.parts) &&
+          typeof lastItem.parts[lastItem.parts.length - 1]?.text === "string"
+        ) {
+          const note = `\n[Manager setting: Reply strictly in ${activeLanguage} regardless of previous turns.]`;
+          const newParts = lastItem.parts.map((part, i) =>
+            i === lastItem.parts.length - 1
+              ? { ...part, text: `${part.text}${note}` }
+              : part
+          );
+          windowedContents = [
+            ...windowedContents.slice(0, lastIdx),
+            { ...lastItem, parts: newParts },
+          ];
+        }
       }
 
       const llmResult = await generateTurn({
@@ -143,6 +174,23 @@ export const runAssistantTurn = async ({
           role: "user",
           parts: functionResponseParts,
         });
+
+        // Short-circuit after transfer_to_human so we don't stall on a second LLM call
+        const didHandoff = llmResult.functionCalls.some(
+          (fc) => fc.name === "transfer_to_human"
+        );
+        if (didHandoff && session.toolContext.handedOffToHuman) {
+          handedOff = true;
+          const lang = session.settings.language;
+          finalReplyText =
+            lang === "Hindi"
+              ? "मैं आपको अभी हमारे सपोर्ट स्पेशलिस्ट से कनेक्ट कर रही हूँ। आपकी सारी जानकारी शेयर कर दी गई है ताकि आपको दोहराना न पड़े।"
+              : lang === "Hinglish"
+                ? "Main aapko abhi hamare support specialist se connect kar rahi hoon. Aapki saari details share kar di gayi hain."
+                : "I am connecting you to a support specialist now. I have shared your details so you will not have to repeat yourself.";
+          break;
+        }
+
         sendStage("Preparing Aria's reply...");
         continue;
       }
@@ -220,14 +268,14 @@ export const runAssistantTurn = async ({
           voiceId: ttsResult.voiceId,
         },
       });
-      return { audioSent: true, text: finalReplyText };
+      return { audioSent: true, text: finalReplyText, handedOff };
     } else {
       send({
         type: "error",
         code: "TTS_FALLBACK",
         message: `Voice playback unavailable (${ttsError?.message || "TTS error"}). Showing text reply instead.`,
       });
-      return { audioSent: false, text: finalReplyText };
+      return { audioSent: false, text: finalReplyText, handedOff };
     }
   } finally {
     clearTimeout(fillerTimer);

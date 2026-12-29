@@ -217,6 +217,9 @@ export class CallSession {
 
   async speakSystemLine(text, { recordInContents = false } = {}) {
     if (this.ended) return false;
+    if (this.abortController) {
+      this.abortController.abort();
+    }
     this.abortController = new AbortController();
     this.addTranscript({
       type: "assistant",
@@ -496,7 +499,17 @@ export class CallSession {
     } finally {
       this.isProcessingTurn = false;
       if (!this.ended) {
-        if (turnResult?.audioSent) {
+        if (turnResult?.handedOff) {
+          this.ending = true;
+          if (turnResult.audioSent) {
+            await new Promise((resolve) => {
+              this.pendingEndResolve = resolve;
+              setTimeout(resolve, 4500);
+            });
+            this.pendingEndResolve = null;
+          }
+          await this.end("transferred_to_human");
+        } else if (turnResult?.audioSent) {
           // Stay in "speaking" until client emits playback.done (or safety fallback fires)
           this.setStatus(CALL_STATUS.SPEAKING);
           this.schedulePlaybackFallback(turnResult.text);
@@ -524,7 +537,9 @@ export class CallSession {
     // Reconnect Deepgram STT live if manager changes language mid-call
     if (prev.language !== this.settings.language && !this.ended && this.sttStream) {
       this.openSttStream();
-    warmFillerCache(this.settings.voiceId);
+    }
+    if (prev.voiceId !== this.settings.voiceId || prev.language !== this.settings.language) {
+      warmFillerCache(this.settings.voiceId);
     }
 
     this.send({

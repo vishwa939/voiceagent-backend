@@ -70,6 +70,10 @@ export const attachVoiceSocket = (httpServer) => {
         await session.end("disconnect");
       } else {
         session.clearSilenceTimer();
+        session.clearPlaybackFallbackTimer();
+        session.clearUtteranceFlushTimer();
+        session.abortController?.abort();
+        session.abortController = null;
         session.sttStream?.close();
       }
     });
